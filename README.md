@@ -1,13 +1,13 @@
 # pictures
-## 桃桃 · 余音 | TauriTavern 版 0.1.0
+## 桃桃 · 余音 | TauriTavern 版 0.1.1
 
-在近期版本的 TauriTavern 原生应用中打开「扩展 → 安装扩展」，粘贴下面这行，安装完成后重新加载酒馆。
+请先确认 TauriTavern 本体版本至少为 2.5.0。iPhone 可在 [TestFlight](https://testflight.apple.com/join/gpqAdeTm) 更新。在应用中打开「扩展 → 安装扩展」，粘贴下面这行，安装完成后重新加载酒馆。
 
 ```text
 https://github.com/akari-taomini/pictures.git
 ```
 
-点悬浮球，生成二维码，用网易云音乐 App 扫码确认。同一台手机可以先截图，再用扫一扫从相册选图。若出现网络授权提示，请核对网易云域名再允许。
+点悬浮球，生成二维码，用网易云音乐 App 扫码确认。同一台手机可以先截图，再用扫一扫从相册选图。若出现网络授权提示，登录时请核对 https://music.163.com 后点「信任并连接」。授权对同一 WebView 内的其他扩展也有效。
 
 - 免 Termux、Node 和 Python。依赖 TauriTavern 原生网络接口和扩展存储。首次移植，尚未在真机验证。
 - 仅接入网易云。支持每日推荐、歌单分页、搜索、歌词和播放队列。收起面板可以继续聊天。只播放账号获得的完整音频，会员曲目仍受平台授权限制。

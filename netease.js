@@ -38,28 +38,65 @@ async function preferences(patch, fill) {
   return { settings };
 }
 
+let hostVersion;
+async function networkError(reason, url) {
+  if (!hostVersion) {
+    try { hostVersion = await window.__TAURI__.app.getVersion(); } catch {}
+  }
+  const version = hostVersion ? '（酒馆 ' + hostVersion + '）' : '';
+  const host = new URL(url).hostname;
+  // Never display raw IPC errors: they may contain signed URLs or headers.
+  const detail = String(reason?.message || reason?.BadRequest || reason?.Cancelled || reason);
+  const code = reason?.UpstreamFailure?.code;
+  const messages = {
+    'network.timeout': '连接超时',
+    'network.connect_failed': '无法连接',
+    'network.proxy_failed': '酒馆配置的代理连接失败',
+    'network.dns_failed': '域名解析失败',
+    'network.tls_failed': '无法建立 HTTPS 连接',
+    'network.body_interrupted': '下载中断',
+    'network.redirect_rejected': '酒馆拒绝了重定向',
+    'network.request_failed': '请求未送达'
+  };
+  if (messages[code]) return new Error(host + ' · ' + messages[code] + version);
+  if (/cancelled|canceled/i.test(detail) || reason?.Forbidden || reason?.Unauthorized)
+    return new Error('未授权访问 ' + host + '，请重新点击并确认域名后授权');
+  if (/command.*not found|unknown command/i.test(detail) || /^(?:[01]\.|2\.[0-4]\.)/.test(hostVersion))
+    return new Error('请先把 TauriTavern 本体更新到 2.5.0 或更高版本' + version);
+  const kind = reason?.BadRequest ? '请求格式不兼容' : /not allowed/i.test(detail) ? '酒馆未开放网络接口' : '酒馆网络接口调用失败';
+  return new Error(host + ' · ' + kind + version);
+}
+
 // Native TauriTavern CORS transport. The host still handles endpoint approval.
 async function request(url, headers, form, signal) {
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) throw new Error('需要 TauriTavern 原生应用');
   const metadata = { url, method: form ? 'POST' : 'GET', headers: Object.entries(headers), locale: 'zh-CN' };
   const options = { headers: { 'cors-proxy-request': encodeURIComponent(JSON.stringify(metadata)) } };
-  let body = utf8.encode(form || '');
-  if (/Android/i.test(navigator.userAgent) || window.__TAURITAVERN_HOST__?.platform === 'android') {
-    options.headers['chunk-encoding'] = 'base64';
-    body = { data: b64(body) };
+  const bytes = utf8.encode(form || '');
+  const mobile = ['android','ios'].includes(window.__TAURITAVERN_HOST__?.platform)
+    || /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+  const send = encoded => invoke('send_cors_proxy_request',
+    encoded ? { data:b64(bytes) } : bytes,
+    encoded ? { headers:{ ...options.headers, 'chunk-encoding':'base64' } } : options);
+  signal?.throwIfAborted?.();
+  let reply;
+  try {
+    reply = await send(mobile);
+  } catch (reason) {
+    // Retry only if the host rejected the body before any network request.
+    if (!/chunk body|chunk encoding/i.test(reason?.BadRequest || '')) throw await networkError(reason,url);
+    signal?.throwIfAborted?.();
+    try { reply = await send(!mobile); }
+    catch (error) { throw await networkError(error,url); }
   }
-  signal?.throwIfAborted();
-  const reply = await invoke('send_cors_proxy_request', body, options).catch(() => {
-    throw new Error('TauriTavern 网络请求失败，请检查版本及域名访问授权');
-  });
   const parts = [];
   let size = 0;
   try {
     if (reply.status !== 200 && reply.status !== 206) throw new Error('网易云返回 HTTP ' + reply.status);
     while (reply.rid != null) {
-      signal?.throwIfAborted();
-      const bytes = new Uint8Array(await invoke('read_bytes', { rid: reply.rid }));
+      signal?.throwIfAborted?.();
+      const bytes = new Uint8Array(await invoke('read_bytes', { rid: reply.rid }).catch(async e => { throw await networkError(e,url); }));
       if (!bytes.length) break;
       size += bytes.length;
       if (size > (form ? 20 : 96) * 1024 * 1024) throw new Error('文件较大，请降低音质后重试');

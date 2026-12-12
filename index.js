@@ -1,8 +1,8 @@
-import { api, bufferAudio } from './netease.js';
+import { api, bufferAudio } from './netease.js?v=0.1.1';
 (() => {
   'use strict';
   const KEY = '__taominiMusic';
-  const version = '0.1.0';
+  const version = '0.1.1';
   window[KEY]?.destroy?.();
 
   const host = document.createElement('div');
