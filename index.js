@@ -1,8 +1,8 @@
-import { api, bufferAudio } from './netease.js?v=0.1.1';
+import { api, bufferAudio } from './netease.js?v=0.1.2';
 (() => {
   'use strict';
   const KEY = '__taominiMusic';
-  const version = '0.1.1';
+  const version = '0.1.2';
   window[KEY]?.destroy?.();
 
   const host = document.createElement('div');
@@ -3967,7 +3967,14 @@ import { api, bufferAudio } from './netease.js?v=0.1.1';
     void toggle();
   });
 
-  function cancelQr() { qrRev++; clearTimeout(qrTimer); }
+  let resumeQr;
+  function cancelQr() { qrRev++; clearTimeout(qrTimer); resumeQr = null; }
+  function resumeLogin() {
+    if (!document.hidden && opened && !dead) resumeQr?.();
+  }
+  listen(document,'visibilitychange',resumeLogin);
+  listen(window,'focus',resumeLogin);
+  listen(window,'pageshow',resumeLogin);
 
   async function toggle(force) {
     if (dead) return;
@@ -4089,9 +4096,12 @@ import { api, bufferAudio } from './netease.js?v=0.1.1';
     frame.append(q);
 
     const status = node('p', 'small', error || '点击下方按钮生成二维码');
+    const confirm = button('我已确认，检查登录', resumeLogin, 'primary');
+    confirm.hidden = true;
     const start = button('获取登录二维码', async () => {
       cancelQr();
       const rev = qrRev;
+      confirm.hidden = true;
       start.disabled = true;
       frame.hidden = true;
       status.textContent = '正在生成二维码…';
@@ -4101,33 +4111,52 @@ import { api, bufferAudio } from './netease.js?v=0.1.1';
         q.src = d.image;
         frame.hidden = false;
         status.textContent = '等待扫码；扫码后请在网易云 App 确认';
-        let attempts = 0;
-        const poll = async () => {
-          if (rev !== qrRev || dead || !opened) return;
+        const expires = Date.now() + 180000;
+        let busy = false, failures = 0;
+        const active = () => rev === qrRev && !dead && opened;
+        function stop(text) {
+          cancelQr();
+          status.textContent = text;
+          confirm.hidden = frame.hidden = true;
+          start.hidden = start.disabled = false;
+        }
+        async function poll() {
+          if (!active() || busy || document.hidden) return;
+          clearTimeout(qrTimer);
+          if (Date.now() >= expires) return stop('二维码已过期，请重新获取');
+          busy = confirm.disabled = true;
           try {
             const x = await api('qr/check');
-            if (rev !== qrRev || dead || !opened) return;
-            if (x.code === 803) { cancelQr(); await refreshAccount(); return; }
-            if (x.code === 800 || ++attempts > 60) {
-              status.textContent = '二维码已过期，请重新获取';
-              start.disabled = false;
+            if (!active()) return;
+            failures = 0;
+            if (x.code === 803) {
+              cancelQr();
+              frame.hidden = confirm.hidden = true;
+              status.textContent = '登录成功，正在读取账号…';
+              await refreshAccount();
               return;
             }
+            if (x.code === 800) return stop('二维码已过期，请重新获取');
             status.textContent = x.code === 802 ? '已扫码，等待手机确认' : '等待扫码';
-            qrTimer = setTimeout(poll, 3000);
           } catch (e) {
-            if (rev !== qrRev || dead) return;
-            status.textContent = e.message;
-            start.disabled = false;
+            if (!active()) return;
+            if (++failures >= 3 || !/连接|超时|下载中断|请求未送达/.test(e.message) || /未授权/.test(e.message)) return stop(e.message);
+            status.textContent = e.message + '，稍后自动重试';
+          } finally {
+            busy = confirm.disabled = false;
+            if (active()) qrTimer = setTimeout(poll, 3000);
           }
-        };
-        qrTimer = setTimeout(poll, 3000);
+        }
+        start.hidden = true;
+        confirm.hidden = false;
+        resumeQr = poll;
+        qrTimer = setTimeout(poll, 2000);
       } catch (e) {
         if (rev === qrRev) { status.textContent = e.message; start.disabled = false; }
       }
     }, 'primary');
 
-    box.append(start, frame, status, node('p', 'small', '同一台手机可截图二维码，在网易云扫一扫中从相册识别；若不支持，请使用另一块屏幕扫码。'));
+    box.append(start, confirm, frame, status, node('p', 'small', '同一台手机可截图二维码，在网易云扫一扫中从相册识别；若不支持，请使用另一块屏幕扫码。'));
     body.append(box);
   }
 

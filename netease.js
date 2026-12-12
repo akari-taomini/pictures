@@ -5,7 +5,7 @@ const b64 = bytes => btoa(Array.from(bytes, n => String.fromCharCode(n)).join(''
 const namespace = 'taomini-yuyin';
 const ready = window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__;
 const snapshots = new Map();
-let loginKey, cooldown = 0;
+let loginFlow, cooldown = 0;
 
 // Session stays in the local WebView, outside the exportable extension settings.
 async function session(value) {
@@ -134,7 +134,7 @@ async function web(endpoint, data, auth, qr = false) {
   const result = JSON.parse(await res.blob.text());
   if (qr) return { result, headers: res.headers };
   if (result.code === -460) cooldown = Date.now() + 60000;
-  if (result.code !== 200) throw new Error(result.message || result.msg || '网易云请求失败（' + result.code + '）');
+  if (Number(result.code) !== 200) throw new Error(result.message || result.msg || '网易云请求失败（' + result.code + '）');
   return result;
 }
 function track(s) {
@@ -189,38 +189,64 @@ export async function bufferAudio(url, signal) {
   return blob.slice(0,blob.size,type.startsWith('audio/') ? type : '');
 }
 
+// Only carry NetEase session fields between QR creation and confirmation.
+function qrCookies(headers, target) {
+  for (const [name, value] of headers) {
+    if (name.toLowerCase() !== 'set-cookie') continue;
+    for (const [,key,v] of value.matchAll(/(?:^|,\s*)(MUSIC_U|__csrf|NMTID|sDeviceId|_ntes_nuid|_ntes_nnid|WNMCID)=([^;,\s]*)/g)) {
+      if (v) target[key] = v;
+      else delete target[key];
+    }
+  }
+}
+
+async function checkLogin(flow) {
+  const {result,headers} = await web('login/qrcode/client/login',{key:flow.key,type:3},flow.cookies,true);
+  if (flow !== loginFlow) return {code:800};
+  qrCookies(headers,flow.cookies);
+  const outer = Number(result.code);
+  const code = outer === 200 || !Number.isFinite(outer) ? Number(result.data?.code ?? outer) : outer;
+  if (code === 803 || (code === 200 && flow.cookies.MUSIC_U)) {
+    if (!flow.cookies.MUSIC_U) throw new Error('已确认，但未收到网易云登录凭证，请重新获取二维码');
+    await session(flow.cookies);
+    snapshots.clear();
+    user = loginFlow = null;
+    return {code:803};
+  }
+  if (code === 800) loginFlow = null;
+  if (![800,801,802].includes(code)) {
+    loginFlow = null;
+    throw new Error('网易云未返回有效扫码状态（' + (Number.isFinite(code) ? code : '未知') + '）');
+  }
+  return {code};
+}
+
 export async function api(path, input = {}) {
   await ready;
   if (path === 'settings' || path === 'settings/save') return preferences(input.patch, input.fillMissing || input.migrate);
   if (path === 'logout') {
-    loginKey = user = null;
+    loginFlow = user = null;
     snapshots.clear();
     await session(null);
     return {};
   }
   if (path === 'qr/start') {
-    const data = await web('login/qrcode/unikey', {type:3});
-    loginKey = data.unikey || data.data?.unikey;
-    if (!loginKey) throw new Error('网易云没有返回二维码');
-    return { image:makeQr('https://music.163.com/login?codekey='+encodeURIComponent(loginKey)) };
+    const flow = loginFlow = {cookies:{},key:null};
+    const {result,headers} = await web('login/qrcode/unikey', {type:3},null,true);
+    if (flow !== loginFlow) throw new Error('二维码已更换');
+    flow.key = result.unikey || result.data?.unikey;
+    if (!flow.key) throw new Error('网易云没有返回二维码（' + Number(result.code) + '）');
+    qrCookies(headers,flow.cookies);
+    delete flow.cookies.MUSIC_U;
+    const device = flow.cookies.sDeviceId || 'unknown-' + Math.floor(Math.random()*1e6);
+    const params = new URLSearchParams({codekey:flow.key,chainId:'v1_'+device+'_web_login_'+Date.now()});
+    return { image:makeQr('https://music.163.com/login?'+params) };
   }
   if (path === 'qr/check') {
-    const key = loginKey;
-    if (!key) return {code:800};
-    const {result,headers} = await web('login/qrcode/client/login',{key,type:3},null,true);
-    if (key !== loginKey) return {code:800};
-    if (result.code === 803) {
-      const cookies = {};
-      for (const [name,value] of headers) {
-        if (name.toLowerCase() !== 'set-cookie') continue;
-        for (const [,k,v] of value.matchAll(/(?:^|,\s*)(MUSIC_U|__csrf|NMTID)=([^;,\s]+)/g)) cookies[k] = v;
-      }
-      if (!cookies.MUSIC_U) throw new Error('已确认，但未收到网易云登录凭证');
-      await session(cookies);
-      snapshots.clear();
-      user = loginKey = null;
-    }
-    return {code:result.code};
+    const flow = loginFlow;
+    if (!flow?.key) return {code:800};
+    if (!flow.pending) flow.pending = checkLogin(flow).finally(() => {flow.pending = null;});
+    return flow.pending;
   }
   const auth = await session();
   if (path === 'status') return { profile:auth ? await account(auth) : null };

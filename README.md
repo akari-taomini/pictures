@@ -1,5 +1,5 @@
 # pictures
-## 桃桃 · 余音 | TauriTavern 版 0.1.1
+## 桃桃 · 余音 | TauriTavern 版 0.1.2
 
 请先确认 TauriTavern 本体版本至少为 2.5.0。iPhone 可在 [TestFlight](https://testflight.apple.com/join/gpqAdeTm) 更新。在应用中打开「扩展 → 安装扩展」，粘贴下面这行，安装完成后重新加载酒馆。
 
