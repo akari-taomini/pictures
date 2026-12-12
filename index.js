@@ -1,9 +1,9 @@
-import { showVerification } from './verify.js?v=0.1.3';
-import { api, bufferAudio } from './netease.js?v=0.1.3';
+import { showVerification } from './verify.js?v=0.1.4';
+import { api, bufferAudio } from './netease.js?v=0.1.4';
 (() => {
   'use strict';
   const KEY = '__taominiMusic';
-  const version = '0.1.3';
+  const version = '0.1.4';
   window[KEY]?.destroy?.();
 
   const host = document.createElement('div');
@@ -4098,10 +4098,18 @@ import { api, bufferAudio } from './netease.js?v=0.1.3';
 
     const status = node('p', 'small', error || '点击下方按钮生成二维码');
     const confirm = button('我已确认，检查登录', resumeLogin, 'primary');
+    const slot = node('div');
+    slot.style.width = '100%';
+    slot.hidden = true;
     const verify = button('开始网易安全验证', () => {
+      slot.hidden = false;
+      frame.hidden = true;
+      verify.textContent = '正在验证…';
       verify.disabled = true;
       status.textContent = '请在下方完成网易安全验证';
-      closeChallenge = showVerification(box, (state, proof, token) => {
+      closeChallenge = showVerification(slot, (state, proof, token) => {
+        slot.hidden = true;
+        verify.textContent = '开始网易安全验证';
         closeChallenge = null;
         verify.disabled = false;
         if (state === 'verified') {
@@ -4109,7 +4117,8 @@ import { api, bufferAudio } from './netease.js?v=0.1.3';
           status.textContent = '正在提交验证结果…';
           resumeQr?.({proof,token});
         } else {
-          status.textContent = state === 'closed' ? '验证已关闭，可以继续验证' : '网易验证加载失败，请点上方按钮重试';
+          status.textContent = proof;
+          verify.scrollIntoView({block:'center'});
         }
       });
     }, 'primary');
@@ -4117,6 +4126,9 @@ import { api, bufferAudio } from './netease.js?v=0.1.3';
     confirm.hidden = true;
     const start = button('获取登录二维码', async () => {
       cancelQr();
+      verify.disabled = false;
+      slot.hidden = true;
+      verify.textContent = '开始网易安全验证';
       const rev = qrRev;
       verify.hidden = true;
       start.textContent = '获取登录二维码';
@@ -4136,7 +4148,7 @@ import { api, bufferAudio } from './netease.js?v=0.1.3';
         function stop(text) {
           cancelQr();
           status.textContent = text;
-          verify.hidden = confirm.hidden = frame.hidden = true;
+          slot.hidden = verify.hidden = confirm.hidden = frame.hidden = true;
           start.hidden = start.disabled = false;
         }
         async function poll(input = {}) {
@@ -4188,7 +4200,7 @@ import { api, bufferAudio } from './netease.js?v=0.1.3';
       }
     }, 'primary');
 
-    box.append(verify, start, confirm, frame, status, node('p', 'small', '同一台手机可截图二维码，在网易云扫一扫中从相册识别；若不支持，请使用另一块屏幕扫码。'));
+    box.append(verify, slot, start, confirm, status, frame, node('p', 'small', '同一台手机可截图二维码，在网易云扫一扫中从相册识别；若不支持，请使用另一块屏幕扫码。'));
     body.append(box);
   }
 
