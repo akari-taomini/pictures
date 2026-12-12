@@ -1,9 +1,9 @@
-import { showVerification } from './verify.js?v=0.1.4';
-import { api, bufferAudio } from './netease.js?v=0.1.4';
+import { showVerification } from './verify.js?v=0.1.5';
+import { api, bufferAudio } from './netease.js?v=0.1.5';
 (() => {
   'use strict';
   const KEY = '__taominiMusic';
-  const version = '0.1.4';
+  const version = '0.1.5';
   window[KEY]?.destroy?.();
 
   const host = document.createElement('div');
@@ -4106,7 +4106,7 @@ import { api, bufferAudio } from './netease.js?v=0.1.4';
       frame.hidden = true;
       verify.textContent = '正在验证…';
       verify.disabled = true;
-      status.textContent = '请在下方完成网易安全验证';
+      status.textContent = '请在上方完成网易安全验证';
       closeChallenge = showVerification(slot, (state, proof, token) => {
         slot.hidden = true;
         verify.textContent = '开始网易安全验证';

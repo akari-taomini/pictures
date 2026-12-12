@@ -68,7 +68,7 @@ async function networkError(reason, url) {
 }
 
 // Native TauriTavern CORS transport. The host still handles endpoint approval.
-async function request(url, headers, form, signal) {
+async function request(url, headers, form, signal, maxBytes = (form ? 20 : 96) * 1024 * 1024) {
   const invoke = window.__TAURI__?.core?.invoke;
   if (!invoke) throw new Error('需要 TauriTavern 原生应用');
   const metadata = { url, method: form ? 'POST' : 'GET', headers: Object.entries(headers), locale: 'zh-CN' };
@@ -99,7 +99,7 @@ async function request(url, headers, form, signal) {
       const bytes = new Uint8Array(await invoke('read_bytes', { rid: reply.rid }).catch(async e => { throw await networkError(e,url); }));
       if (!bytes.length) break;
       size += bytes.length;
-      if (size > (form ? 20 : 96) * 1024 * 1024) throw new Error('文件较大，请降低音质后重试');
+      if (size > maxBytes) throw new Error(maxBytes === 2*1024*1024 ? '验证图片超过加载上限' : '文件较大，请降低音质后重试');
       parts.push(bytes);
     }
     return { blob: new Blob(parts), headers: reply.headers };
@@ -310,4 +310,28 @@ export async function api(path, input = {}) {
     }
     default: throw new Error('当前版本不支持此操作');
   }
+}
+
+// The isolated frame may request only raster assets on known challenge CDNs.
+// No user headers, cookies, arbitrary HTTP methods, or persistent cache.
+const challengeHosts = new Set([
+  'necaptcha.nosdn.127.net', 'necaptcha1.nosdn.127.net',
+  'cstaticdun.126.net', 'cstaticdun1.126.net', 'acstatic-dun.126.net'
+]);
+export async function challengeImage(src, signal) {
+  if (typeof src !== 'string' || src.length > 4096) throw new Error('无效图片地址');
+  const url = new URL(src);
+  if (!challengeHosts.has(url.hostname) || !/^https?:$/.test(url.protocol) ||
+      url.port || url.username || url.password) throw new Error('未支持的验证图片域名 ' + url.hostname.slice(0,64));
+  url.protocol = 'https:';
+  const {blob} = await request(url.href, {Accept:'image/webp,image/png,image/jpeg,image/gif'}, null, signal, 2*1024*1024);
+  const bytes = new Uint8Array(await blob.slice(0,12).arrayBuffer());
+  const head = String.fromCharCode(...bytes);
+  let type;
+  if (head.startsWith('\x89PNG\r\n\x1a\n')) type = 'image/png';
+  else if (head.startsWith('\xff\xd8\xff')) type = 'image/jpeg';
+  else if (head.startsWith('RIFF') && head.slice(8)==='WEBP') type = 'image/webp';
+  else if (/^GIF8[79]a/.test(head)) type = 'image/gif';
+  else throw new Error('网易未返回可显示的图片');
+  return blob.slice(0,blob.size,type);
 }

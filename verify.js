@@ -1,3 +1,4 @@
+import { challengeImage } from './netease.js?v=0.1.5';
 // No allow-same-origin: NetEase code must not see chats or the account store.
 function challengePage(mode, cdn) {
   const send = (state, proof = '', token = '') => parent.postMessage({state, proof, token}, '*');
@@ -30,6 +31,55 @@ function challengePage(mode, cdn) {
       });
     } catch {}
   }
+  // Retry only failed image elements. Never replace a new question with an old response.
+  const pending = new Map();
+  let serial = 0;
+  const notice = document.createElement('p');
+  notice.style.cssText = 'font:13px sans-serif;color:#475569;text-align:center;margin:4px';
+  document.body.append(notice);
+  function retryImage(img) {
+    if (!(img instanceof HTMLImageElement) || !img.isConnected || !img.getAttribute('src')) return;
+    const src = img.currentSrc || img.src;
+    if (!/^https?:/i.test(src)) return;
+    for (const item of pending.values()) if (item.img === img && item.src === src) return;
+    const id = ++serial;
+    pending.set(id,{img,src});
+    notice.textContent = '正在通过酒馆重新加载验证图片…';
+    parent.postMessage({state:'image',id,src},'*');
+  }
+  document.addEventListener('error', event => retryImage(event.target),true);
+  // Some widgets insert an image only after their first network attempt.
+  const observer = new MutationObserver(records => {
+    for (const r of records) for (const el of r.addedNodes) {
+      if (el.nodeType !== 1) continue;
+      const images = el.tagName === 'IMG' ? [el] : el.querySelectorAll('img');
+      for (const img of images) if (img.complete && !img.naturalWidth) retryImage(img);
+    }
+  });
+  observer.observe(document.body,{childList:true,subtree:true});
+  window.addEventListener('message', event => {
+    if (event.source !== parent || event.data?.state !== 'image-result') return;
+    const {id,blob,error} = event.data;
+    const item = pending.get(id);
+    if (!item) return;
+    pending.delete(id);
+    const {img,src} = item;
+    if (!img.isConnected || (img.currentSrc || img.src) !== src || img.naturalWidth) return;
+    if (!(blob instanceof Blob)) {
+      notice.textContent = error || '验证图片未加载，请点右上角刷新';
+      return;
+    }
+    const local = URL.createObjectURL(blob);
+    img.addEventListener('load', () => {
+      URL.revokeObjectURL(local);
+      if (!pending.size) notice.textContent = '';
+    },{once:true});
+    img.addEventListener('error', () => {
+      URL.revokeObjectURL(local);
+      notice.textContent = '验证图片无法显示，请点右上角刷新';
+    },{once:true});
+    img.src = local;
+  });
   function load(url) {
     return new Promise((resolve,reject) => {
       const script = document.createElement('script');
@@ -80,9 +130,29 @@ export function showVerification(container, done, backup = false) {
   frame.setAttribute('sandbox','allow-scripts');
   frame.referrerPolicy = 'no-referrer';
   frame.style.cssText = 'width:100%;height:352px;border:0;display:block;flex:none;background:white;border-radius:10px';
+  const controller = new AbortController();
+  const images = new Map();
+  let lastImageId = 0;
+  async function deliverImage({id,src}) {
+    if (!Number.isSafeInteger(id) || id <= lastImageId || id > 24) return;
+    lastImageId = id;
+    const result = {state:'image-result',id};
+    try {
+      if (!images.has(src)) {
+        const task = challengeImage(src,controller.signal);
+        images.set(src,task);
+        task.finally(() => images.delete(src)).catch(() => {});
+      }
+      result.blob = await images.get(src);
+    } catch (error) {
+      result.error = error instanceof TypeError ? '验证图片地址无效' : error.message;
+    }
+    if (!stopped) frame.contentWindow?.postMessage(result,'*');
+  }
   let timer, stopped = false, alternate;
   function close() {
     stopped = true;
+    controller.abort();
     clearTimeout(timer);
     window.removeEventListener('message',receive);
     frame.remove();
@@ -113,6 +183,7 @@ export function showVerification(container, done, backup = false) {
   function receive(event) {
     if (stopped || event.source !== frame.contentWindow || event.origin !== 'null') return;
     const {state,proof,token} = event.data || {};
+    if (state === 'image') return void deliverImage(event.data);
     if (state === 'boot') waitFor('loader',9000);
     else if (state === 'loaded') waitFor('init',16000);
     else if (state === 'ready') waitFor('closed',120000);

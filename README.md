@@ -1,5 +1,5 @@
 # pictures
-## 桃桃 · 余音 | TauriTavern 版 0.1.4
+## 桃桃 · 余音 | TauriTavern 版 0.1.5
 
 请先确认 TauriTavern 本体版本至少为 2.5.0。iPhone 可在 [TestFlight](https://testflight.apple.com/join/gpqAdeTm) 更新。在应用中打开「扩展 → 安装扩展」，粘贴下面这行，安装完成后重新加载酒馆。
 
@@ -18,3 +18,5 @@ https://github.com/akari-taomini/pictures.git
 二维码组件授权见 [LICENSES.md](LICENSES.md)。
 
 若扫码后出现 8821，请点「开始网易安全验证」，在余音内亲自完成网易易盾验证。仅在点击后加载网易的验证和设备识别脚本，它们在隔离窗口中运行。验证结果只用于当前登录，不保存。二维码过期后需要重新扫码。
+
+如果验证背景图加载失败，余音会尝试通过酒馆原生网络从网易验证图片域名获取原图。只在此次验证窗口内显示，不写入磁盘。若酒馆询问授权，请核对域名，授权对同一 WebView 的其他扩展也有效。
