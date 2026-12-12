@@ -1,5 +1,5 @@
 # pictures
-## 桃桃 · 余音 | TauriTavern 版 0.1.2
+## 桃桃 · 余音 | TauriTavern 版 0.1.3
 
 请先确认 TauriTavern 本体版本至少为 2.5.0。iPhone 可在 [TestFlight](https://testflight.apple.com/join/gpqAdeTm) 更新。在应用中打开「扩展 → 安装扩展」，粘贴下面这行，安装完成后重新加载酒馆。
 
@@ -16,3 +16,5 @@ https://github.com/akari-taomini/pictures.git
 - 本版没有 QQ 音乐。使用 Termux 跑 SillyTavern 的朋友请用[原版安装说明](https://github.com/akari-taomini/music#readme)。
 
 二维码组件授权见 [LICENSES.md](LICENSES.md)。
+
+若扫码后出现 8821，请点「开始网易安全验证」，在余音内亲自完成网易易盾验证。仅在点击后加载网易的验证和设备识别脚本，它们在隔离窗口中运行。验证结果只用于当前登录，不保存。二维码过期后需要重新扫码。

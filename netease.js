@@ -125,9 +125,17 @@ async function formFor(data) {
   return new URLSearchParams({ params, encSecKey }).toString();
 }
 
-async function web(endpoint, data, auth, qr = false) {
+async function web(endpoint, data, auth, qr = false, chain = null) {
   const csrf_token = auth?.__csrf || '';
   const headers = { 'Content-Type':'application/x-www-form-urlencoded', Referer:'https://music.163.com/', Origin:'https://music.163.com' };
+  if (qr) {
+    headers['x-os'] = 'web';
+    headers['User-Agent'] = navigator.userAgent;
+    if (chain) {
+      headers['X-loginMethod'] = 'QrCode';
+      headers['x-login-chain-id'] = chain;
+    }
+  }
   if (auth) headers.Cookie = Object.entries(auth).map(([k,v]) => k+'='+v).join('; ');
   const url = 'https://music.163.com/weapi/' + endpoint + '?csrf_token=' + encodeURIComponent(csrf_token);
   const res = await request(url, headers, await formFor({ ...data, csrf_token }));
@@ -193,19 +201,31 @@ export async function bufferAudio(url, signal) {
 function qrCookies(headers, target) {
   for (const [name, value] of headers) {
     if (name.toLowerCase() !== 'set-cookie') continue;
-    for (const [,key,v] of value.matchAll(/(?:^|,\s*)(MUSIC_U|__csrf|NMTID|sDeviceId|_ntes_nuid|_ntes_nnid|WNMCID)=([^;,\s]*)/g)) {
+    for (const [,key,v] of value.matchAll(/(?:^|,\s*)(MUSIC_U|__csrf|NMTID|sDeviceId|_ntes_nuid|_ntes_nnid|WNMCID|JSESSIONID-WYYY|WEVNSM)=([^;,\s]*)/g)) {
       if (v) target[key] = v;
       else delete target[key];
     }
   }
 }
 
-async function checkLogin(flow) {
-  const {result,headers} = await web('login/qrcode/client/login',{key:flow.key,type:3},flow.cookies,true);
+async function checkLogin(flow, input) {
+  const payload = {key:flow.key,type:1};
+  if (flow.challenge) {
+    if (!input.proof) return {code:8821};
+    payload.secureCaptcha = input.proof;
+    if (input.token) payload.ydDeviceToken = input.token;
+  }
+  const {result,headers} = await web('login/qrcode/client/login',payload,flow.cookies,true,flow.chain);
   if (flow !== loginFlow) return {code:800};
   qrCookies(headers,flow.cookies);
   const outer = Number(result.code);
   const code = outer === 200 || !Number.isFinite(outer) ? Number(result.data?.code ?? outer) : outer;
+  flow.challenge = code === 8821;
+  if (flow.challenge) return {code};
+  if (code === 8830) {
+    loginFlow = null;
+    throw new Error('网易云要求进一步验证（8830），请先在网易云 App 查看账号安全提示');
+  }
   if (code === 803 || (code === 200 && flow.cookies.MUSIC_U)) {
     if (!flow.cookies.MUSIC_U) throw new Error('已确认，但未收到网易云登录凭证，请重新获取二维码');
     await session(flow.cookies);
@@ -232,20 +252,21 @@ export async function api(path, input = {}) {
   }
   if (path === 'qr/start') {
     const flow = loginFlow = {cookies:{},key:null};
-    const {result,headers} = await web('login/qrcode/unikey', {type:3},null,true);
+    const {result,headers} = await web('login/qrcode/unikey', {type:1},null,true);
     if (flow !== loginFlow) throw new Error('二维码已更换');
     flow.key = result.unikey || result.data?.unikey;
     if (!flow.key) throw new Error('网易云没有返回二维码（' + Number(result.code) + '）');
     qrCookies(headers,flow.cookies);
     delete flow.cookies.MUSIC_U;
     const device = flow.cookies.sDeviceId || 'unknown-' + Math.floor(Math.random()*1e6);
-    const params = new URLSearchParams({codekey:flow.key,chainId:'v1_'+device+'_web_login_'+Date.now()});
-    return { image:makeQr('https://music.163.com/login?'+params) };
+    flow.chain = 'v1_'+device+'_web_login_'+Date.now();
+    const params = new URLSearchParams({codekey:flow.key,chainId:flow.chain,hdw_device:'web',hdw_appid:'web',hitExp:'1'});
+    return { image:makeQr('https://music.163.com/st/platform/scanlogin?'+params) };
   }
   if (path === 'qr/check') {
     const flow = loginFlow;
     if (!flow?.key) return {code:800};
-    if (!flow.pending) flow.pending = checkLogin(flow).finally(() => {flow.pending = null;});
+    if (!flow.pending) flow.pending = checkLogin(flow,input).finally(() => {flow.pending = null;});
     return flow.pending;
   }
   const auth = await session();
