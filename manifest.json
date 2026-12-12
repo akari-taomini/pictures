@@ -1,0 +1,11 @@
+{
+  "display_name": "桃桃 · 余音（TauriTavern）",
+  "loading_order": 100,
+  "requires": [],
+  "optional": [],
+  "js": "index.js",
+  "author": "桃mini",
+  "version": "0.1.0",
+  "homePage": "https://github.com/akari-taomini/pictures",
+  "auto_update": true
+}

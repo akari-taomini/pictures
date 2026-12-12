@@ -1,0 +1,229 @@
+import { makeQr } from './qr.js';
+
+const utf8 = new TextEncoder();
+const b64 = bytes => btoa(Array.from(bytes, n => String.fromCharCode(n)).join(''));
+const namespace = 'taomini-yuyin';
+const ready = window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__;
+const snapshots = new Map();
+let loginKey, cooldown = 0;
+
+// Session stays in the local WebView, outside the exportable extension settings.
+async function session(value) {
+  const db = await new Promise((resolve, reject) => {
+    const req = indexedDB.open(namespace, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore('session');
+    req.onerror = () => reject(new Error('无法打开本机登录存储'));
+    req.onsuccess = () => resolve(req.result);
+  });
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('session', value === undefined ? 'readonly' : 'readwrite');
+      const store = tx.objectStore('session');
+      const op = value === undefined ? store.get('netease') : value ? store.put(value,'netease') : store.delete('netease');
+      tx.oncomplete = () => resolve(op.result);
+      tx.onabort = () => reject(new Error('本机登录存储不可用'));
+    });
+  } finally { db.close(); }
+}
+
+async function preferences(patch, fill) {
+  const store = window.__TAURITAVERN__?.api?.extension?.store;
+  if (!store) throw new Error('请更新 TauriTavern 以使用扩展存储');
+  const key = { namespace, key: 'settings' };
+  const saved = await store.tryGetJson(key);
+  const old = saved.found ? saved.value : null;
+  if (!patch) return { settings: old };
+  const settings = fill ? { ...patch, ...old } : { ...old, ...patch };
+  await store.setJson({ ...key, value: settings });
+  return { settings };
+}
+
+// Native TauriTavern CORS transport. The host still handles endpoint approval.
+async function request(url, headers, form, signal) {
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (!invoke) throw new Error('需要 TauriTavern 原生应用');
+  const metadata = { url, method: form ? 'POST' : 'GET', headers: Object.entries(headers), locale: 'zh-CN' };
+  const options = { headers: { 'cors-proxy-request': encodeURIComponent(JSON.stringify(metadata)) } };
+  let body = utf8.encode(form || '');
+  if (/Android/i.test(navigator.userAgent) || window.__TAURITAVERN_HOST__?.platform === 'android') {
+    options.headers['chunk-encoding'] = 'base64';
+    body = { data: b64(body) };
+  }
+  signal?.throwIfAborted();
+  const reply = await invoke('send_cors_proxy_request', body, options).catch(() => {
+    throw new Error('TauriTavern 网络请求失败，请检查版本及域名访问授权');
+  });
+  const parts = [];
+  let size = 0;
+  try {
+    if (reply.status !== 200 && reply.status !== 206) throw new Error('网易云返回 HTTP ' + reply.status);
+    while (reply.rid != null) {
+      signal?.throwIfAborted();
+      const bytes = new Uint8Array(await invoke('read_bytes', { rid: reply.rid }));
+      if (!bytes.length) break;
+      size += bytes.length;
+      if (size > (form ? 20 : 96) * 1024 * 1024) throw new Error('文件较大，请降低音质后重试');
+      parts.push(bytes);
+    }
+    return { blob: new Blob(parts), headers: reply.headers };
+  } finally {
+    if (reply.rid != null) await invoke('plugin:resources|close', { rid: reply.rid }).catch(() => {});
+  }
+}
+
+async function encrypt(text, secret) {
+  const key = await crypto.subtle.importKey('raw', utf8.encode(secret), 'AES-CBC', false, ['encrypt']);
+  return b64(new Uint8Array(await crypto.subtle.encrypt({ name:'AES-CBC', iv:utf8.encode('0102030405060708') }, key, utf8.encode(text))));
+}
+
+// NetEase web player form, using the same public key as the Termux edition.
+async function formFor(data) {
+  const secret = Array.from(crypto.getRandomValues(new Uint8Array(8)), n => n.toString(16).padStart(2,'0')).join('');
+  const modulus = 0xe0b509f6259df8642dbc35662901477df22677ec152b5ff68ace615bb7b725152b3ab17a876aea8a5aa76d2e417629ec4ee341f56135fccf695280104e0312ecbda92557c93870114af6c9d05c4f7f0c3685b7a46bee255932575cce10b424d813cfe4875d3e82047b97ddef52741d546b8e289dc6935b3ece0462db0a22b8e7n;
+  const base = Array.from(utf8.encode(secret)).reduceRight((n,v) => n * 256n + BigInt(v), 0n);
+  let k = base;
+  for (let i=0;i<16;i++) k = k*k % modulus;
+  const encSecKey = (k*base % modulus).toString(16).padStart(256,'0');
+  const params = await encrypt(await encrypt(JSON.stringify(data), '0CoJUm6Qyw8W8jud'), secret);
+  return new URLSearchParams({ params, encSecKey }).toString();
+}
+
+async function web(endpoint, data, auth, qr = false) {
+  const csrf_token = auth?.__csrf || '';
+  const headers = { 'Content-Type':'application/x-www-form-urlencoded', Referer:'https://music.163.com/', Origin:'https://music.163.com' };
+  if (auth) headers.Cookie = Object.entries(auth).map(([k,v]) => k+'='+v).join('; ');
+  const url = 'https://music.163.com/weapi/' + endpoint + '?csrf_token=' + encodeURIComponent(csrf_token);
+  const res = await request(url, headers, await formFor({ ...data, csrf_token }));
+  const result = JSON.parse(await res.blob.text());
+  if (qr) return { result, headers: res.headers };
+  if (result.code === -460) cooldown = Date.now() + 60000;
+  if (result.code !== 200) throw new Error(result.message || result.msg || '网易云请求失败（' + result.code + '）');
+  return result;
+}
+function track(s) {
+  if (!s?.id) return null;
+  const a = s.ar ?? s.artists ?? [];
+  return { id: String(s.id), name: String(s.name || ''), artist: a.map(x => x.name).join(' / '), album: s.al?.name ?? s.album?.name ?? '', cover: s.al?.picUrl ?? s.album?.picUrl ?? '', duration: Number(s.dt ?? s.duration ?? 0), fee: Number(s.fee ?? 0) };
+}
+function tracks(list) { return (Array.isArray(list) ? list : []).map(track).filter(Boolean); }
+function playlist(p) { return { id: String(p.id), name: String(p.name || ''), cover: p.coverImgUrl || '', count: Number(p.trackCount || 0) }; }
+
+let user;
+async function account(auth) {
+  const data = await web('w/nuser/account/get', {}, auth);
+  const p = data.profile;
+  if (!p?.userId) throw new Error('网易云登录已失效，请重新扫码');
+  user = { id: String(p.userId), name:p.nickname, avatar:p.avatarUrl };
+  return user;
+}
+
+async function page(auth, { id, offset=0, limit=100, refresh }) {
+  const key = auth.MUSIC_U + ':' + id;
+  let snap = snapshots.get(key);
+  if (refresh || !snap) {
+    const { playlist: p } = await web('v6/playlist/detail', { id, n:100000, s:0 }, auth);
+    const ids = (p.trackIds?.length ? p.trackIds : p.tracks).map(t => String(t.id));
+    snap = { ids, songs:new Map(tracks(p.tracks).map(t => [t.id,t])) };
+    if (snapshots.size >= 12) snapshots.delete(snapshots.keys().next().value);
+    snapshots.set(key,snap);
+  }
+  const ids = snap.ids.slice(offset, offset+limit);
+  const missing = ids.filter(mid => !snap.songs.has(mid));
+  if (missing.length) {
+    const { songs } = await web('v3/song/detail', { c:JSON.stringify(missing.map(id => ({ id:Number(id) }))) }, auth);
+    for (const song of tracks(songs)) snap.songs.set(song.id,song);
+  }
+  return { tracks:ids.map(id => snap.songs.get(id)).filter(Boolean), nextOffset:offset+ids.length, total:snap.ids.length, more:offset+ids.length<snap.ids.length };
+}
+
+function mediaURL(value) {
+  const url = new URL(value);
+  if (!url.hostname.endsWith('.music.126.net') || !/^https?:$/.test(url.protocol) || url.port || url.username || url.password) throw new Error('不支持的音频地址');
+  if (url.hostname === 'm704.music.126.net') url.hostname = 'm701.music.126.net';
+  if (url.hostname === 'm804.music.126.net') url.hostname = 'm801.music.126.net';
+  url.protocol = 'https:';
+  return url.href;
+}
+
+export async function bufferAudio(url, signal) {
+  const {blob,headers} = await request(mediaURL(url), {Referer:'https://music.163.com/'}, null, signal);
+  const type = headers.find(([name]) => name.toLowerCase()==='content-type')?.[1] || '';
+  if (!blob.size || /text|json|html/i.test(type)) throw new Error('网易云未返回音频');
+  return blob.slice(0,blob.size,type.startsWith('audio/') ? type : '');
+}
+
+export async function api(path, input = {}) {
+  await ready;
+  if (path === 'settings' || path === 'settings/save') return preferences(input.patch, input.fillMissing || input.migrate);
+  if (path === 'logout') {
+    loginKey = user = null;
+    snapshots.clear();
+    await session(null);
+    return {};
+  }
+  if (path === 'qr/start') {
+    const data = await web('login/qrcode/unikey', {type:3});
+    loginKey = data.unikey || data.data?.unikey;
+    if (!loginKey) throw new Error('网易云没有返回二维码');
+    return { image:makeQr('https://music.163.com/login?codekey='+encodeURIComponent(loginKey)) };
+  }
+  if (path === 'qr/check') {
+    const key = loginKey;
+    if (!key) return {code:800};
+    const {result,headers} = await web('login/qrcode/client/login',{key,type:3},null,true);
+    if (key !== loginKey) return {code:800};
+    if (result.code === 803) {
+      const cookies = {};
+      for (const [name,value] of headers) {
+        if (name.toLowerCase() !== 'set-cookie') continue;
+        for (const [,k,v] of value.matchAll(/(?:^|,\s*)(MUSIC_U|__csrf|NMTID)=([^;,\s]+)/g)) cookies[k] = v;
+      }
+      if (!cookies.MUSIC_U) throw new Error('已确认，但未收到网易云登录凭证');
+      await session(cookies);
+      snapshots.clear();
+      user = loginKey = null;
+    }
+    return {code:result.code};
+  }
+  const auth = await session();
+  if (path === 'status') return { profile:auth ? await account(auth) : null };
+  if (!auth) throw new Error('请扫码登录网易云');
+  const {id,offset=0} = input;
+  switch (path) {
+    case 'recommend': {
+      const [daily,lists] = await Promise.allSettled([
+        web('v3/discovery/recommend/songs',{},auth),web('v1/discovery/recommend/resource',{},auth)
+      ]);
+      if (!daily.value && !lists.value) throw daily.reason;
+      return { tracks:tracks(daily.value?.data?.dailySongs || daily.value?.recommend),
+        playlists:(lists.value?.recommend || []).map(p => playlist({...p, coverImgUrl:p.picUrl || p.coverImgUrl})) };
+    }
+    case 'playlists': {
+      const uid = (user || await account(auth)).id;
+      const d = await web('user/playlist',{uid,offset,limit:50,includeVideo:true},auth);
+      return { playlists:(d.playlist || []).map(playlist),more:Boolean(d.more) };
+    }
+    case 'playlist': return page(auth,input);
+    case 'search': {
+      const d = await web('cloudsearch/pc',{s:input.query,type:1,limit:30,total:true,offset},auth);
+      return { tracks:tracks(d.result?.songs), total:d.result?.songCount || 0 };
+    }
+    case 'lyric': {
+      const d = await web('song/lyric',{id,lv:-1,tv:-1,kv:-1,rv:-1,_nmclfl:1},auth);
+      return { lyric:d.lrc?.lyric || '', translation:d.tlyric?.lyric || '' };
+    }
+    case 'play': {
+      if (Date.now()<cooldown) throw new Error('网易云请求受限，请稍后重试');
+      const level = (await preferences()).settings?.level || 'standard';
+      const d = await web('song/enhance/player/url/v1',{ids:[Number(id)],level,encodeType:level==='lossless'?'flac':'aac'},auth);
+      const song = d.data?.find(t => String(t.id)===String(id));
+      if (!song?.url || song.freeTrialInfo || song.freeTrialPrivilege?.cannotListen === true || Number(song.freeTrialPrivilege?.cannotListenReason || 0)) throw new Error('网易云未提供这首歌的整曲播放权限');
+      return { url:mediaURL(song.url),listenId:id };
+    }
+    case 'listening': {
+      const logs = [{action:'play',json:{id:input.ticket,time:input.seconds,end:input.ended?'playend':'interrupt',type:'song',download:0,mainsite:'1',mainsiteWeb:'1'}}];
+      return web('feedback/weblog',{logs:JSON.stringify(logs)},auth);
+    }
+    default: throw new Error('当前版本不支持此操作');
+  }
+}
